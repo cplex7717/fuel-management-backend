@@ -1,0 +1,19 @@
+{
+  "name": "fuel-management-backend",
+  "version": "1.0.0",
+  "description": "Backend server for the Fuel Management App (PostgreSQL)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "pg": "^8.13.1",
+    "cors": "^2.8.5",
+    "express": "^4.21.0",
+    "express-session": "^1.18.1",
+    "exceljs": "^4.4.0",
+    "multer": "^2.0.0",
+    "uuid": "^9.0.1"
+  }
+}
