@@ -12,6 +12,7 @@ function requestToJson(row) {
     liters_requested: row.liters_requested,
     vehicle_id: row.vehicle_id,
     reason: row.reason,
+    request_type: row.request_type,
     requested_station_id: row.requested_station_id,
     current_station_id: row.current_station_id,
     station_changed_by_manager: !!row.station_changed_by_manager,
@@ -52,15 +53,15 @@ function voucherToJson(row) {
 
 // POST /api/requests  (Driver: submit new request)
 router.post('/', async (req, res) => {
-  const { driverId, driverName, litersRequested, vehicleId, reason, stationId } = req.body;
+  const { driverId, driverName, litersRequested, vehicleId, reason, stationId, requestType } = req.body;
   const id = uuidv4();
   const now = new Date().toISOString();
 
   await pool.query(
-    `INSERT INTO requests (id, driver_id, driver_name, liters_requested, vehicle_id, reason,
+    `INSERT INTO requests (id, driver_id, driver_name, liters_requested, vehicle_id, reason, request_type,
       requested_station_id, current_station_id, station_history, status, requested_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10)`,
-    [id, driverId, driverName, litersRequested, vehicleId, reason, stationId, stationId, JSON.stringify([stationId]), now]
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11)`,
+    [id, driverId, driverName, litersRequested, vehicleId, reason, requestType || 'refuel', stationId, stationId, JSON.stringify([stationId]), now]
   );
 
   const { rows } = await pool.query('SELECT * FROM requests WHERE id = $1', [id]);
@@ -78,6 +79,11 @@ router.get('/driver/:driverId', async (req, res) => {
 
 // GET /api/requests/pending?driverIds=id1,id2,id3
 router.get('/pending', async (req, res) => {
+  if (req.query.all === 'true') {
+    const { rows } = await pool.query(`SELECT * FROM requests WHERE status = 'pending' ORDER BY requested_at ASC`);
+    return res.json({ requests: rows.map(requestToJson) });
+  }
+
   const driverIds = (req.query.driverIds || '').split(',').filter(Boolean);
   if (driverIds.length === 0) return res.json({ requests: [] });
 
@@ -88,8 +94,13 @@ router.get('/pending', async (req, res) => {
   res.json({ requests: rows.map(requestToJson) });
 });
 
-// GET /api/requests/rerouted?driverIds=id1,id2,id3
+// GET /api/requests/rerouted?driverIds=id1,id2,id3  (or ?all=true for every driver)
 router.get('/rerouted', async (req, res) => {
+  if (req.query.all === 'true') {
+    const { rows } = await pool.query(`SELECT * FROM requests WHERE status = 'rerouted' ORDER BY requested_at ASC`);
+    return res.json({ requests: rows.map(requestToJson) });
+  }
+
   const driverIds = (req.query.driverIds || '').split(',').filter(Boolean);
   if (driverIds.length === 0) return res.json({ requests: [] });
 
@@ -100,8 +111,15 @@ router.get('/rerouted', async (req, res) => {
   res.json({ requests: rows.map(requestToJson) });
 });
 
-// GET /api/requests/awaiting-station?driverIds=id1,id2,id3
+// GET /api/requests/awaiting-station?driverIds=id1,id2,id3  (or ?all=true for every driver)
 router.get('/awaiting-station', async (req, res) => {
+  if (req.query.all === 'true') {
+    const { rows } = await pool.query(
+      `SELECT * FROM requests WHERE status IN ('station_pending', 'station_accepted') ORDER BY requested_at ASC`
+    );
+    return res.json({ requests: rows.map(requestToJson) });
+  }
+
   const driverIds = (req.query.driverIds || '').split(',').filter(Boolean);
   if (driverIds.length === 0) return res.json({ requests: [] });
 
@@ -120,7 +138,7 @@ router.get('/', async (req, res) => {
 
 // POST /api/requests/:id/approve
 router.post('/:id/approve', async (req, res) => {
-  const { approvedByManagerId, newStationId } = req.body;
+  const { approvedByManagerId, newStationId, newLiters } = req.body;
   const { rows } = await pool.query('SELECT * FROM requests WHERE id = $1', [req.params.id]);
   const request = rows[0];
 
@@ -135,11 +153,17 @@ router.post('/:id/approve', async (req, res) => {
   if (stationChanged) history.push(finalStationId);
   const now = new Date().toISOString();
 
+  // Manager may optionally adjust the litres at approval time — if not
+  // provided, the driver's originally requested amount is kept unchanged.
+  const finalLiters = (newLiters !== undefined && newLiters !== null && newLiters !== '')
+    ? Number(newLiters)
+    : request.liters_requested;
+
   await pool.query(
     `UPDATE requests SET current_station_id = $1, station_changed_by_manager = $2, station_history = $3,
-      status = 'station_pending', approved_by = $4, approved_at = $5
-     WHERE id = $6`,
-    [finalStationId, stationChanged ? 1 : 0, JSON.stringify(history), approvedByManagerId, now, req.params.id]
+      status = 'station_pending', approved_by = $4, approved_at = $5, liters_requested = $6
+     WHERE id = $7`,
+    [finalStationId, stationChanged ? 1 : 0, JSON.stringify(history), approvedByManagerId, now, finalLiters, req.params.id]
   );
 
   const voucherId = uuidv4();
@@ -147,7 +171,7 @@ router.post('/:id/approve', async (req, res) => {
   await pool.query(
     `INSERT INTO vouchers (id, code, request_id, driver_id, station_id, liters, status, issued_at)
      VALUES ($1, $2, $3, $4, $5, $6, 'issued', $7)`,
-    [voucherId, code, request.id, request.driver_id, finalStationId, request.liters_requested, now]
+    [voucherId, code, request.id, request.driver_id, finalStationId, finalLiters, now]
   );
 
   const voucherResult = await pool.query('SELECT * FROM vouchers WHERE id = $1', [voucherId]);

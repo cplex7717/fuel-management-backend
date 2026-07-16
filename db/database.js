@@ -59,6 +59,7 @@ async function initSchema() {
       liters_requested DOUBLE PRECISION NOT NULL,
       vehicle_id TEXT NOT NULL,
       reason TEXT NOT NULL,
+      request_type TEXT NOT NULL DEFAULT 'refuel',
       requested_station_id TEXT NOT NULL,
       current_station_id TEXT NOT NULL,
       station_changed_by_manager INTEGER NOT NULL DEFAULT 0,
@@ -108,6 +109,19 @@ async function initSchema() {
         WHERE table_name = 'vouchers' AND column_name = 'driver_report'
       ) THEN
         ALTER TABLE vouchers ADD COLUMN driver_report TEXT;
+      END IF;
+    END $$;
+  `);
+
+  // Migration safety net: add request_type if an older table exists without it.
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'requests' AND column_name = 'request_type'
+      ) THEN
+        ALTER TABLE requests ADD COLUMN request_type TEXT NOT NULL DEFAULT 'refuel';
       END IF;
     END $$;
   `);
